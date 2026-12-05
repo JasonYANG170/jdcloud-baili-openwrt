@@ -1,0 +1,23 @@
+# Packages retained by function from the main router.
+luci
+dnsmasq-full
+adguardhome
+smartdns
+luci-app-smartdns
+luci-app-nlbwmon
+luci-app-wol
+luci-app-ddns
+xray-core
+kmod-nft-tproxy
+kmod-nft-socket
+kmod-nft-offload
+kmod-tun
+kmod-fs-ext4
+block-mount
+curl
+ethtool
+htop
+iperf3
+mtr-nojson
+bind-dig
+tcpdump-mini

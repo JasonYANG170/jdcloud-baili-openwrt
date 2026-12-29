@@ -18,6 +18,9 @@ test ! -e "$src"
 fetch https://github.com/padavanonly/immortalwrt-mt798x-mtwifi.git "$ver" "$src"
 cd "$src"
 python3 "$repo/scripts/mtk-port.py" "$src"
+install -Dm644 "$repo/scripts/mtk-caldata.sh" files/lib/preinit/90_baili_caldata
+sh -n files/lib/preinit/90_baili_caldata
+python3 "$repo/scripts/mtk-tests.py" "$src"
 luac -p package/mtk/applications/mtwifi-cfg/files/mtwifi-cfg/mtwifi_cfg
 sh -n target/linux/mediatek/filogic/base-files/etc/board.d/02_network
 cp "$repo/profiles/mtk-feeds.conf" feeds.conf
@@ -29,6 +32,11 @@ mv feeds/luci/applications/luci-app-passwall "$src/tmp-passwall/old-feed-pw"
 mv tmp-passwall/luci-app-passwall feeds/luci/applications/
 python3 "$repo/scripts/mtk-apps.py" "$src"
 python3 "$repo/scripts/mtk-binaries.py" "$src"
+# These unrequested optional recipes generate self-referential Kconfig symbols in this snapshot.
+mkdir -p tmp-unselected
+for path in packages/net/{dnsdist,snort3,knot-resolver,openappid} luci/applications/luci-app-weechat; do
+    mv "feeds/$path" tmp-unselected/
+done
 ./scripts/feeds update -i
 ./scripts/feeds install -a
 cat "$repo/profiles/mtk-packages.txt" baili-extra.list | awk '/^[a-zA-Z0-9]/{print $1}' | sort -u > requested.list
@@ -82,4 +90,5 @@ for pkg in kmod-mt_wifi kmod-warp wifi-dats mtwifi-cfg luci-app-mtwifi-cfg dnsma
     grep -Fx "$pkg" selected.list || { echo "::error::Missing essential $pkg"; exit 1; }
 done
 ./scripts/diffconfig.sh > baili.diffconfig
+test -s baili.diffconfig
 du -sh .; df -h .

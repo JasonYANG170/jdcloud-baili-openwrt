@@ -4,6 +4,8 @@
 
 **请勿用现有固件直接强刷。** 本分支针对 `jdcloud,re-cp-03-legacy`，现用 6.6 设备可能仍上报 `jdcloud,re-cp-03`。这两个标识在 6.12 源码中对应不同的存储布局。验证产物不会操作真机。首次迁移前需备有串口或 U-Boot 恢复路径，并确认引导器、校准数据与升级检查兼容。
 
+首次启动默认关闭双频无线。通过 2.5G 口或 lan2 到 lan4 有线管理，先设置管理员密码和无线密码。系统在启动时只读提取本机 eMMC 的 factory 分区前 4096 字节作为无线校准数据。先用 `dmesg | grep Baili` 确认出现 `local factory Wi-Fi calibration ready` 再启用 Wi-Fi。
+
 ## 构建版本
 
 - 基于 [PadavanOnly 的 ImmortalWrt 25.12 分支](https://github.com/padavanonly/immortalwrt-mt798x-mtwifi/tree/130415699a8ae9e885f3dcdf637d9a464b251067)，构建目标为 `mediatek/filogic` 下的 `jdcloud_re-cp-03-legacy`。

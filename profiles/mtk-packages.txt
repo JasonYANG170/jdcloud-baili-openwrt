@@ -55,6 +55,7 @@ kmod-usb-net-rndis
 kmod-usb-net-asix-ax88179
 kmod-usb-net-qmi-wwan
 kmod-usb-net-ipheth
+kmod-sound-core
 kmod-usb-audio
 kmod-usb3
 kmod-loop

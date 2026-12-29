@@ -29,16 +29,29 @@ def apply(top):
     apps = top / "package/mtk/applications"
     lua = apps / "mtwifi-cfg/files/mtwifi-cfg/mtwifi_cfg"
     js = apps / "luci-app-mtwifi-cfg/root/usr/share/luci-app-mtwifi-cfg/wireless-mtk.js"
+    radio = apps / "mtwifi-cfg/files/mtwifi.sh"
+    defaults = once(radio.read_text(), 'set wireless.${dev}.type=mtwifi',
+                    'set wireless.${dev}.type=mtwifi\n\t\t\t\t\tset wireless.${dev}.disabled=1')
+    radio.write_text(defaults)
     code, ui = lua.read_text(), js.read_text()
+    # Do not dump complete Wi-Fi objects, including passphrases, in debug logs.
+    code = once(code, 'utils.log2file("input = " .. inspect(cfg))', '-- Private wireless input omitted.')
+    code = once(code, 'utils.log2file("diff = " .. inspect(cfg_diff))', '-- Do not log secret changes.')
+    code = once(code, 'nixio.syslog("info", "mtwifi-cfg: dbdc restore_vifs: "..inspect.inspect(restore_vifs))',
+                'nixio.syslog("info", "mtwifi-cfg: restoring radio interfaces")')
+    # A missing key and a JSON false both mean off. Never treat a string "0" as true.
+    code = once(code, 'function cfg2dat(cfg)', 'local function mu_flag(x)\n    return x == true or x == 1 or x == "1"\nend\n\nfunction cfg2dat(cfg)')
     for direction in ("dl", "ul"):
         name = f"MuMimo{direction.title()}Enable"
-        gate = "cfg.config.mu_beamformer and " if direction == "dl" else ""
+        gate = "mu_flag(cfg.config.mu_beamformer) and " if direction == "dl" else ""
         code = once(code, f'set_dat(dats, apidx, "{name}",0)',
-                    f'set_dat(dats, apidx, "{name}", {gate}v.config.mumimo_{direction} and 1 or 0)')
+                    f'set_dat(dats, apidx, "{name}", {gate}mu_flag(v.config.mumimo_{direction}) and 1 or 0)')
         # Unset flags stay off, including existing configurations with no per-SSID fields.
         pattern = rf"('mumimo_{direction}',[^\n]+\n\s+o\.depends\('mode', 'ap'\);\n\s+o\.default = o\.)enabled;"
         ui, count = re.subn(pattern, r"\1disabled; o.rmempty = false;", ui)
         assert count == 1, direction
+    ui = once(ui, "'mu_beamformer', _('MU-MIMO')",
+              "'mu_beamformer', _('Tx Beamforming (required for MU-MIMO DL)')")
     lua.write_text(code)
     js.write_text(ui)
     print("Verified 6.12.121, applied legacy port mapping and per-AP MU-MIMO options.")

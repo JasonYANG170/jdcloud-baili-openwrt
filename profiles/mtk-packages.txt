@@ -6,6 +6,8 @@ luci-app-package-manager
 luci-theme-bootstrap
 luci-theme-argon
 luci-app-firewall
+luci-app-diskman
+luci-proto-relay
 luci-app-autoreboot
 luci-app-ttyd
 luci-app-mtwifi-cfg
@@ -127,6 +129,8 @@ mmc-utils
 cfdisk
 sfdisk
 gdisk
+cgdisk
+sgdisk
 fdisk
 lsblk
 blkid

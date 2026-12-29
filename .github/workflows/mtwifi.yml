@@ -8,16 +8,23 @@ on:
       - 'profiles/mtk-*'
       - 'scripts/mtk-*'
       - 'scripts/check-mtk.py'
+      - 'scripts/baili_fit.py'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  legacy:
+  firmware:
+    name: RE-CP-03 (${{ matrix.layout }})
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [split, production]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
+      LAYOUT: ${{ matrix.layout }}
       SRC: /home/runner/baili-mt7986
       CCACHE_DIR: /home/runner/ccache-mt7986
       CCACHE_MAXSIZE: 1800M
@@ -36,15 +43,15 @@ jobs:
             zlib1g-dev ccache zstd xsltproc texinfo libtool intltool device-tree-compiler ninja-build \
             bzip2 gperf help2man cpio liblzma-dev qemu-utils libglib2.0-dev xxd
           df -h /home/runner
-      - name: Configure legacy board and verify selections
+      - name: Configure board layout and verify selections
         run: |
           set -o pipefail
-          bash scripts/mtk-prepare.sh "$SRC" 2>&1 | tee "$RUNNER_TEMP/prepare.log" | grep --line-buffered -v -e '^Installing ' -e '^Create index' || exit 1
+          bash scripts/mtk-prepare.sh "$SRC" "$LAYOUT" 2>&1 | tee "$RUNNER_TEMP/prepare.log" | grep --line-buffered -v -e '^Installing ' -e '^Create index' || exit 1
       - name: Save resolved selections
         uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: baili-mtwifi-config
+          name: baili-mtwifi-config-${{ matrix.layout }}
           path: |
             /home/runner/baili-mt7986/baili.diffconfig
             /home/runner/baili-mt7986/*.list
@@ -53,8 +60,8 @@ jobs:
       - name: Restore download and compiler caches
         uses: actions/cache/restore@v5
         with:
-          key: mt612-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: mt612-v1-
+          key: mt612-v2-${{ matrix.layout }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mt612-v2-${{ matrix.layout }}-
           path: |
             /home/runner/baili-mt7986/dl
             /home/runner/ccache-mt7986
@@ -67,16 +74,22 @@ jobs:
           cd "$SRC"
           make -j"$(nproc)" toolchain/install || make -j1 toolchain/install V=s
           df -h .
-      - name: Build kernel, packages and firmware
+      - name: Compile kernel
+        run: |
+          cd "$SRC"
+          make -j"$(nproc)" target/compile || make -j1 target/compile V=s
+          df -h .
+      - name: Build packages and firmware
         run: |
           cd "$SRC"
           make -j"$(nproc)" || make -j1 V=s
       - name: Check the board ID, FIT, partition sizes and software
-        run: python3 scripts/check-mtk.py "$SRC" "$GITHUB_WORKSPACE/out/mtwifi-6.12.121"
+        id: verify
+        run: python3 scripts/check-mtk.py "$SRC" "$GITHUB_WORKSPACE/out/mtwifi-6.12.121" "$LAYOUT"
       - name: Upload verified firmware
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: jdcloud-re-cp-03-legacy-mtwifi-6.12.121
+          name: jdcloud-re-cp-03-${{ matrix.layout }}-mtwifi-6.12.121
           path: out/mtwifi-6.12.121/
           compression-level: 0
           if-no-files-found: error
@@ -92,8 +105,22 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
-          name: build-diagnostics
+          name: build-diagnostics-${{ matrix.layout }}
           path: ${{ runner.temp }}/report
+      - name: Retain failed verification inputs for diagnosis
+        if: failure() && steps.verify.outcome == 'failure'
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          key: check-only-${{ matrix.layout }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            /home/runner/baili-mt7986/bin/targets/mediatek/filogic/*.bin
+            /home/runner/baili-mt7986/bin/targets/mediatek/filogic/*.itb
+            /home/runner/baili-mt7986/bin/targets/mediatek/filogic/*.manifest
+            /home/runner/baili-mt7986/bin/targets/mediatek/filogic/*.buildinfo
+            /home/runner/baili-mt7986/bin/targets/mediatek/filogic/*.json
+            /home/runner/baili-mt7986/staging_dir/host/bin/fwtool
+            /home/runner/baili-mt7986/staging_dir/host/bin/mkimage
       - name: Preserve verified downloads and compiler cache for retries
         if: always() && !cancelled()
         uses: actions/cache/save@v5
@@ -102,4 +129,4 @@ jobs:
           path: |
             /home/runner/baili-mt7986/dl
             /home/runner/ccache-mt7986
-          key: mt612-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: mt612-v2-${{ matrix.layout }}-${{ github.run_id }}-${{ github.run_attempt }}

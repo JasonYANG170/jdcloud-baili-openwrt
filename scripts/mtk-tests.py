@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Test the port on throwaway fixtures, without a router or cross compilation."""
 from pathlib import Path
-import os
 import re
 import subprocess
 import sys
@@ -81,7 +80,30 @@ check(1, 1, "1", 1, 1)
     print("Radio checks passed: MU-MIMO off, single direction, both, beamformer gate and per-SSID isolation.")
 
 
+def test_layout(top, layout):
+    mediatek = top / "target/linux/mediatek"
+    board = "jdcloud,re-cp-03" + ("-legacy" if layout == "split" else "")
+    images = (mediatek / "image/filogic.mk").read_text()
+    recipe = images.split("define Device/" + board.replace(",", "_") + "\n", 1)[1].split("\nendef")[0]
+    assert f'IMAGE_METADATA := "baili_layout":"{layout}"' in recipe
+    assert "ARTIFACTS" not in recipe
+    net = (mediatek / "filogic/base-files/etc/board.d/02_network").read_text()
+    assert board + ')\n\t\tucidef_set_interfaces_lan_wan "eth1 lan2 lan3 lan4" "lan1"' in net
+    upgrade = (mediatek / "filogic/base-files/lib/upgrade/platform.sh").read_text()
+    assert "baili_check_layout" in upgrade and 'fit_check_image "$1"' in upgrade
+    dts = (mediatek / "dts/mt7986a-jdcloud-re-cp-03.dts").read_text()
+    if layout == "split":
+        assert "SUPPORTED_DEVICES += jdcloud,re-cp-03" in recipe
+        assert "sysupgrade-tar" in recipe and "root=PARTLABEL=rootfs" in dts
+    else:
+        assert "external-static-with-rootfs" in recipe and "0x44000000" in recipe
+        assert "root=PARTLABEL=rootfs" not in dts
+        assert dts.count("root=/dev/fit0 rootwait") == 2
+    print("Verified", layout, "port map, upgrade recipe, kernel root and absence of bootloader artifacts.")
+
+
 if __name__ == "__main__":
     source = Path(sys.argv[1]).resolve()
+    test_layout(source, sys.argv[2])
     test_calibration(source)
     test_radio(source)

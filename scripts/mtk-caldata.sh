@@ -1,5 +1,5 @@
 # Source from /lib/preinit. Only the local router can supply its calibration.
-# The legacy board has no "factory" MTD. Read the eMMC partition, never write it.
+# These boards have no "factory" MTD. Read the eMMC partition, never write it.
 baili_stage_eeprom() {
 	local out="$1" dev="$2" part="$3" first mac tmp
 	[ -d "$part" ] && grep -qx 'PARTNAME=factory' "$part/uevent" || return 1
@@ -30,7 +30,10 @@ baili_stage_eeprom() {
 
 baili_caldata() {
 	local dev=/dev/mmcblk0p2
-	[ "$(board_name)" = "jdcloud,re-cp-03-legacy" ] || return 0
+	case "$(board_name)" in
+	jdcloud,re-cp-03-legacy|jdcloud,re-cp-03) ;;
+	*) return 0 ;;
+	esac
 	if [ -b "$dev" ] && baili_stage_eeprom \
 		/lib/firmware/MT7986_ePAeLNA_EEPROM_AX6000.bin "$dev" /sys/class/block/mmcblk0p2; then
 		echo "Baili: local factory Wi-Fi calibration ready" > /dev/kmsg

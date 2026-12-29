@@ -2,6 +2,12 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 src=${1:?Specify a new source directory}
+layout=${2:?Specify split or production}
+case "$layout" in
+    split) profile=jdcloud_re-cp-03-legacy; partsize=512 ;;
+    production) profile=jdcloud_re-cp-03; partsize=224 ;;
+    *) echo "Invalid layout" >&2; exit 2 ;;
+esac
 ver=130415699a8ae9e885f3dcdf637d9a464b251067
 fetch() {
     local url=$1 sha=$2 dest=$3
@@ -17,12 +23,13 @@ fetch() {
 test ! -e "$src"
 fetch https://github.com/padavanonly/immortalwrt-mt798x-mtwifi.git "$ver" "$src"
 cd "$src"
-python3 "$repo/scripts/mtk-port.py" "$src"
+python3 "$repo/scripts/mtk-port.py" "$src" "$layout"
 install -Dm644 "$repo/scripts/mtk-caldata.sh" files/lib/preinit/90_baili_caldata
 sh -n files/lib/preinit/90_baili_caldata
-python3 "$repo/scripts/mtk-tests.py" "$src"
+python3 "$repo/scripts/mtk-tests.py" "$src" "$layout"
 luac -p package/mtk/applications/mtwifi-cfg/files/mtwifi-cfg/mtwifi_cfg
 sh -n target/linux/mediatek/filogic/base-files/etc/board.d/02_network
+sh -n target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
 cp "$repo/profiles/mtk-feeds.conf" feeds.conf
 while read -r kind feed url; do
     fetch "${url%^*}" "${url#*^}" "feeds/$feed"
@@ -43,11 +50,7 @@ cat "$repo/profiles/mtk-packages.txt" baili-extra.list | awk '/^[a-zA-Z0-9]/{pri
 cat > .config <<'CONFIG'
 CONFIG_TARGET_mediatek=y
 CONFIG_TARGET_mediatek_filogic=y
-CONFIG_TARGET_mediatek_filogic_DEVICE_jdcloud_re-cp-03-legacy=y
 CONFIG_TARGET_ROOTFS_SQUASHFS=y
-CONFIG_TARGET_ROOTFS_INITRAMFS=y
-CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
-CONFIG_TARGET_ROOTFS_PARTSIZE=512
 CONFIG_LUCI_LANG_zh_Hans=y
 CONFIG_CCACHE=y
 CONFIG_DEVEL=y
@@ -75,12 +78,22 @@ CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview=y
 # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Plugin is not set
 # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray_Plugin is not set
 CONFIG
+printf 'CONFIG_TARGET_mediatek_filogic_DEVICE_%s=y\nCONFIG_TARGET_ROOTFS_PARTSIZE=%s\n' "$profile" "$partsize" >>.config
+if [ "$layout" = split ]; then
+    printf 'CONFIG_TARGET_ROOTFS_INITRAMFS=y\nCONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y\n' >>.config
+else
+    printf '# CONFIG_TARGET_ROOTFS_INITRAMFS is not set\n' >>.config
+fi
 awk '{print "CONFIG_PACKAGE_" $1 "=y"}' requested.list >>.config
 make defconfig
 sh mtwifi_config/import-mtwifi-config.sh mt7986
-for item in TARGET_mediatek_filogic_DEVICE_jdcloud_re-cp-03-legacy LINUX_6_12 MTK_CHIP_MT7986 MTK_MUMIMO_SUPPORT MTK_DOT11_HE_AX TARGET_ROOTFS_SQUASHFS; do
+for item in "TARGET_mediatek_filogic_DEVICE_$profile" LINUX_6_12 MTK_CHIP_MT7986 MTK_MUMIMO_SUPPORT MTK_DOT11_HE_AX TARGET_ROOTFS_SQUASHFS; do
     grep -Fx "CONFIG_$item=y" .config || { echo "::error::Missing CONFIG_$item"; exit 1; }
 done
+grep -Fx "CONFIG_TARGET_ROOTFS_PARTSIZE=$partsize" .config
+if [ "$layout" = split ]; then
+    grep -Fx 'CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y' .config
+fi
 grep -Fx 'CONFIG_MTK_WIFI_SKU_TYPE="AX6000"' .config
 if grep -Eq '^CONFIG_PACKAGE_(kmod-mt76-core|kmod-mt7915e|dnsmasq)=[ym]$' .config; then exit 1; fi
 sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' .config | sort -u > selected.list

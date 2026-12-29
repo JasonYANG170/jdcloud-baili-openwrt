@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and collect the pinned MT7986 split-eMMC build, without flashing."""
+"""Validate and collect the pinned MT7986 eMMC builds, without flashing."""
 import hashlib
 import json
 from pathlib import Path
@@ -10,16 +10,20 @@ import sys
 import tarfile
 import tempfile
 
+from baili_fit import verify_fit
+
 
 REVISION = "130415699a8ae9e885f3dcdf637d9a464b251067"
-PROFILE = "jdcloud_re-cp-03-legacy"
-BOARD = PROFILE.replace("_", ",")
+SPLIT = "jdcloud_re-cp-03-legacy"
+PROD = "jdcloud_re-cp-03"
 KERNEL = "6.12.121"
 MIB = 1024**2
 REQUIRED = {
     "kernel", "kmod-mt_wifi", "mtwifi-cfg", "luci-app-mtwifi-cfg",
     "luci-app-passwall", "luci-app-openclash", "smartdns", "adguardhome",
-    "xray-core", "hysteria",
+    "xray-core", "hysteria", "kmod-conninfra", "kmod-warp", "wifi-dats",
+    "luci-app-diskman", "luci-app-adguardhome", "luci-app-smartdns", "luci-app-wechatpush",
+    "luci-app-ppe-eqos", "luci-app-homeproxy", "luci-app-ttyd", "luci-app-nlbwmon", "dnsmasq-full",
 }
 
 
@@ -56,10 +60,8 @@ def packages(manifest):
     return {name: result[name] for name in sorted(REQUIRED)}
 
 
-def check_fit(path, host):
-    with path.open("rb") as f:
-        require(f.read(4) == bytes.fromhex("d00dfeed"), f"{path.name} is not FIT")
-        require(BOARD.encode() + b"\0" in f.read(), f"missing {BOARD} in FIT device tree")
+def check_fit(path, host, layout, recovery=False):
+    verify_fit(path.read_bytes(), layout, recovery=recovery)
     info = run(host / "mkimage", "-l", path)
     require("FIT description:" in info and "Kernel Image" in info
             and "Flat Device Tree" in info and re.search(r"Linux-" + re.escape(KERNEL) + r"\b", info),
@@ -68,7 +70,7 @@ def check_fit(path, host):
 
 
 def check_archive(image, tmp, host):
-    prefix = f"sysupgrade-{PROFILE}"
+    prefix = f"sysupgrade-{SPLIT}"
     sizes = {}
     with tarfile.open(image, "r:") as archive:
         files = {}
@@ -81,8 +83,8 @@ def check_archive(image, tmp, host):
         require(set(files) == {f"{prefix}/{name}" for name in ("CONTROL", "kernel", "root")},
                 f"wrong split image contents: {list(files)}")
         control = archive.extractfile(files[f"{prefix}/CONTROL"]).read(1024)
-        require(control.strip() == f"BOARD={PROFILE}".encode(), "incorrect CONTROL")
-        for name, limit in (("kernel", 64), ("root", 600)):
+        require(control.strip() == f"BOARD={SPLIT}".encode(), "incorrect CONTROL")
+        for name, limit in (("kernel", 64), ("root", 588)):
             entry = files[f"{prefix}/{name}"]
             require(0 < entry.size <= limit * MIB, f"{name} exceeds {limit} MiB or is empty")
             sizes[name] = entry.size
@@ -93,22 +95,26 @@ def check_archive(image, tmp, host):
                     fit = tmp / "kernel.fit"
                     with fit.open("wb") as out:
                         shutil.copyfileobj(data, out)
-                    (tmp / "kernel-info.txt").write_text(check_fit(fit, host) + "\n")
+                    (tmp / "kernel-info.txt").write_text(check_fit(fit, host, "split") + "\n")
                     fit.unlink()
     return sizes
 
 
-def main(source, output):
+def main(source, output, layout):
+    require(layout in ("split", "production"), "specify split or production")
+    split = layout == "split"
+    profile = SPLIT if split else PROD
+    kind = "bin" if split else "itb"
     require(output.is_absolute(), "output path must be absolute")
     source = source.resolve()
     target = source / "bin/targets/mediatek/filogic"
     host = source / "staging_dir/host/bin"
     require(run("git", "-C", source, "rev-parse", "HEAD") == REVISION, "wrong source commit")
-    image = unique(target.glob("*-sysupgrade.bin"), "sysupgrade.bin")
-    suffix = f"-{PROFILE}-squashfs-sysupgrade.bin"
+    image = unique(target.glob(f"*-sysupgrade.{kind}"), f"{layout} sysupgrade")
+    suffix = f"-{profile}-squashfs-sysupgrade.{kind}"
     require(image.name.endswith(suffix), f"wrong profile: {image.name}")
     stem = image.name[:-len(suffix)]
-    manifests = [target / f"{stem}{s}.manifest" for s in (f"-{PROFILE}", "")]
+    manifests = [target / f"{stem}{s}.manifest" for s in (f"-{profile}", "")]
     manifest = unique((p for p in manifests if p.is_file()), "matching target manifest")
     selected = packages(manifest)
     output.mkdir(parents=True, exist_ok=True)
@@ -119,20 +125,28 @@ def main(source, output):
         run(host / "fwtool", "-i", meta, image)
         metadata = json.loads(meta.read_text())
         devices = metadata.get("new_supported_devices", metadata.get("supported_devices"))
-        require(devices == [BOARD], f"wrong supported devices: {devices}")
-        require(metadata.get("version", {}).get("board") == PROFILE, "wrong metadata board")
-        sizes = check_archive(image, tmp, host)
+        expected = [n.replace("_", ",") for n in ([SPLIT, PROD] if split else [PROD])]
+        require(isinstance(devices, list) and sorted(devices) == sorted(expected), f"wrong supported devices: {devices}")
+        require(metadata.get("version", {}).get("board") == profile, "wrong metadata board")
+        require(metadata.get("baili_layout") == layout, "wrong eMMC layout metadata")
+        if split:
+            sizes = check_archive(image, tmp, host)
+        else:
+            sizes = {"production": image.stat().st_size}
+            require(sizes["production"] <= 288 * MIB, "less than 12 MiB free in production")
+            info = check_fit(image, host, layout)
+            (tmp / "kernel-info.txt").write_text(info + "\n")
         for path in (image, manifest, target / "config.buildinfo"):
             shutil.copyfile(path, tmp / path.name)
         for name in ("version.buildinfo", "feeds.buildinfo", "profiles.json"):
             if (target / name).is_file():
                 shutil.copyfile(target / name, tmp / name)
-        for path in target.glob(f"{stem}-{PROFILE}-initramfs-*"):
-            if path.suffix in {".bin", ".itb"}:
-                info = check_fit(path, host)
-                (tmp / f"{path.name}.txt").write_text(info + "\n")
-                shutil.copyfile(path, tmp / path.name)
-        report = {"source_revision": REVISION, "profile": PROFILE, "sizes_bytes": sizes,
+        if split:
+            ram = unique(target.glob(f"{stem}-{profile}-initramfs-kernel.bin"), "RAM test image")
+            info = check_fit(ram, host, layout, recovery=True)
+            (tmp / f"{ram.name}.txt").write_text(info + "\n")
+            shutil.copyfile(ram, tmp / ram.name)
+        report = {"source_revision": REVISION, "profile": profile, "layout": layout, "sizes_bytes": sizes,
                   "packages": selected, "verification": "Build artifacts only. No boot or runtime test."}
         (tmp / "build-check.json").write_text(json.dumps(report, indent=2) + "\n")
         sums = []
@@ -149,6 +163,6 @@ def main(source, output):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: check-mtk.py SOURCE_ROOT ABSOLUTE_OUTPUT_DIR")
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    if len(sys.argv) != 4:
+        raise SystemExit("Usage: check-mtk.py SOURCE_ROOT ABSOLUTE_OUTPUT_DIR LAYOUT")
+    main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
